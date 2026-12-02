@@ -1,0 +1,53 @@
+Day18 memory benchmark (offline, compact_threshold_tokens=600, compact_keep_messages=4, confidence_threshold=0.7)
+
+## Standard benchmark — conversations.json (10 conversation / 101 lượt / 14 câu recall)
+
+| Agent    | Agent tokens only   | Prompt tokens processed   | Cross-session recall   | Response quality   | Memory growth (bytes)   | Compactions   |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline | 2638                | 13926                     | 0.000                  | 1.00               | 0                       | 0             |
+| Advanced | 2608                | 27649                     | 1.000                  | 5.00               | 673                     | 0             |
+
+Recall từng câu:
+- [conv-01] Baseline=0.0 Advanced=1.0 | Mình tên gì và đồ uống yêu thích là gì?
+    Advanced: - Tên: DũngCT - Đồ uống yêu thích: cà phê sữa đá
+- [conv-02] Baseline=0.0 Advanced=1.0 | Nhắc lại style trả lời mình thích và đồ uống yêu thích của mình.
+    Advanced: - Style trả lời mong muốn: ngắn gọn, rõ ý, có ví dụ thực tế, dạng bullet - Đồ uống yêu thích: cà phê sữa đá
+- [conv-02] Baseline=0.0 Advanced=1.0 | Tên mình là gì và mình thích kiểu trả lời như thế nào?
+    Advanced: - Tên: DũngCT - Style trả lời mong muốn: ngắn gọn, rõ ý, có ví dụ thực tế, dạng bullet
+- [conv-03] Baseline=0.0 Advanced=1.0 | Hiện tại mình đang ở đâu?
+    Advanced: - Nơi ở hiện tại: Huế
+- [conv-04] Baseline=0.0 Advanced=1.0 | Món ăn yêu thích của mình là gì và mình nuôi con gì?
+    Advanced: - Món ăn yêu thích: mì Quảng - Thú cưng: corgi tên Bơ
+- [conv-05] Baseline=0.0 Advanced=1.0 | Bạn biết DũngCT là ai không? Hãy nhắc ngắn gọn tên và mối quan tâm chính của mình.
+    Advanced: - Tên: DũngCT - Nơi ở hiện tại: Huế - Nghề nghiệp hiện tại: backend engineer - Mối quan tâm kỹ thuật: Python, AI ứng dụng, AI agent, benchmark memory
+- [conv-06] Baseline=0.0 Advanced=1.0 | Hiện tại mình làm nghề gì và mình còn ở Huế không?
+    Advanced: - Nơi ở hiện tại: Huế - Nghề nghiệp hiện tại: MLOps engineer
+- [conv-06] Baseline=0.0 Advanced=1.0 | Nếu phải chọn giữa nghề cũ và nghề mới, nghề hiện tại của mình là gì?
+    Advanced: - Nghề nghiệp hiện tại: MLOps engineer
+- [conv-07] Baseline=0.0 Advanced=1.0 | Mình thích style trả lời như thế nào và hiện đang ở đâu?
+    Advanced: - Nơi ở hiện tại: Huế - Style trả lời mong muốn: ngắn gọn, rõ ý, có ví dụ thực tế, dạng bullet, có ví dụ thực chiến, nhấn trade-off, có cấu trúc
+- [conv-08] Baseline=0.0 Advanced=1.0 | Đồ uống và món ăn yêu thích của mình là gì?
+    Advanced: - Đồ uống yêu thích: cà phê sữa đá - Món ăn yêu thích: mì Quảng
+- [conv-08] Baseline=0.0 Advanced=1.0 | Hiện tại mình đang ở đâu và mình nuôi con gì?
+    Advanced: - Nơi ở hiện tại: Huế - Thú cưng: corgi tên Bơ
+- [conv-09] Baseline=0.0 Advanced=1.0 | Tóm tắt ngắn về mình: tên, nghề nghiệp hiện tại và hai mối quan tâm kỹ thuật chính.
+    Advanced: - Tên: DũngCT - Nghề nghiệp hiện tại: MLOps engineer - Mối quan tâm kỹ thuật: Python, AI ứng dụng, AI agent, benchmark memory, markdown
+- [conv-10] Baseline=0.0 Advanced=1.0 | Nhắc lại giúp mình: tên, nơi ở hiện tại, nghề nghiệp hiện tại, đồ uống yêu thích và style trả lời mình thích.
+    Advanced: - Tên: DũngCT - Nơi ở hiện tại: Huế - Nghề nghiệp hiện tại: MLOps engineer - Style trả lời mong muốn: ngắn gọn, rõ ý, có ví dụ thực tế, dạng bullet, có ví dụ thực chiến, nhấn trade-off, có cấu trúc - Đồ uống yêu thích: cà phê sữa đá
+- [conv-10] Baseline=0.0 Advanced=1.0 | Nhắc lại giúp mình: tên, món ăn yêu thích và mình nuôi con gì.
+    Advanced: - Tên: DũngCT - Món ăn yêu thích: mì Quảng - Thú cưng: corgi tên Bơ
+
+## Long-Context Stress benchmark — advanced_long_context.json (1 conversation / 16 lượt / 3 câu recall)
+
+| Agent    | Agent tokens only   | Prompt tokens processed   | Cross-session recall   | Response quality   | Memory growth (bytes)   | Compactions   |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline | 2653                | 22741                     | 0.000                  | 1.00               | 0                       | 0             |
+| Advanced | 2676                | 9383                      | 1.000                  | 5.00               | 418                     | 10            |
+
+Recall từng câu:
+- [stress-01] Baseline=0.0 Advanced=1.0 | Sang thread mới rồi, nhắc lại giúp mình tên, nghề nghiệp hiện tại, nơi ở hiện tại và style trả lời mình thích.
+    Advanced: - Tên: DũngCT Stress - Nơi ở hiện tại: Đà Nẵng - Nghề nghiệp hiện tại: MLOps engineer - Style trả lời mong muốn: 3 bullet, ngắn gọn, nhấn trade-off, có định lượng, có ví dụ thực chiến, có cấu trúc
+- [stress-01] Baseline=0.0 Advanced=1.0 | Nếu ai đó nhắc Huế, Hà Nội hay product manager, đâu mới là nghề nghiệp và nơi ở hiện tại của mình?
+    Advanced: - Nơi ở hiện tại: Đà Nẵng - Nghề nghiệp hiện tại: MLOps engineer
+- [stress-01] Baseline=0.0 Advanced=1.0 | Nhắc lại giúp mình tên và style trả lời mình thích trong stress test này.
+    Advanced: - Tên: DũngCT Stress - Style trả lời mong muốn: 3 bullet, ngắn gọn, nhấn trade-off, có định lượng, có ví dụ thực chiến, có cấu trúc

@@ -1,40 +1,237 @@
 from __future__ import annotations
 
+import unicodedata
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from agent_advanced import AdvancedAgent
 from agent_baseline import BaselineAgent
 from config import load_config
+from memory_store import (
+    CompactMemoryManager,
+    UserProfileStore,
+    estimate_tokens,
+    extract_profile_updates,
+)
 
 
-def make_config(tmp_path: Path):
-    """TODO CP5: build an isolated config for tests."""
+def norm(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
 
-    # Hint:
-    # - point `state_dir` into tmp_path
-    # - reduce compact threshold so compaction happens quickly in tests
-    raise NotImplementedError
+
+def ask(agent, user: str, thread: str, message: str) -> str:
+    result = agent.reply(user, thread, message)
+    assert isinstance(result, dict) and isinstance(result["response"], str)
+    return norm(result["response"])
+
+
+def make_config(tmp_path: Path, **overrides):
+    """Config cô lập cho test: state trong tmp_path, ngưỡng compact nhỏ để compact xảy ra nhanh."""
+
+    config = load_config(tmp_path)
+    values = {
+        "state_dir": tmp_path / "state",
+        "compact_threshold_tokens": 80,
+        "compact_keep_messages": 2,
+        "live_mode": False,
+    }
+    values.update(overrides)
+    config = replace(config, **values)
+    config.state_dir.mkdir(parents=True, exist_ok=True)
+    return config
+
+
+# ---------------------------------------------------------------------------
+# 4 test cốt lõi (CP5)
+# ---------------------------------------------------------------------------
 
 
 def test_user_markdown_read_write_edit(tmp_path: Path) -> None:
-    """TODO CP5: verify `User.md` can be created, updated, and edited."""
+    """User.md tạo/đọc/sửa được, edit chỉ thay một lần, hai user không lẫn file, ID độc hại không thoát root."""
 
-    raise NotImplementedError
+    config = make_config(tmp_path)
+    store = UserProfileStore(config.state_dir / "profiles")
+    assert store.read_text("khoi") == "" and store.file_size("khoi") == 0
+
+    path = store.write_text("khoi", "Đà Lạt, Đà Lạt\n")
+    assert path.name == "User.md" and path.exists()
+    assert store.edit_text("khoi", "Đà Lạt", "Cần Thơ") is True
+    assert store.read_text("khoi") == "Cần Thơ, Đà Lạt\n"  # chỉ lần xuất hiện đầu tiên
+    assert store.edit_text("khoi", "Hải Phòng", "x") is False
+    assert store.file_size("khoi") == len("Cần Thơ, Đà Lạt\n".encode("utf-8"))
+
+    # helper có cấu trúc: upsert thay đúng dòng fact, giữ nội dung khác
+    assert store.upsert_fact("khoi", "location", "Cần Thơ") is True
+    assert store.upsert_fact("khoi", "location", "Vũng Tàu") is True
+    assert store.facts("khoi")["location"] == "Vũng Tàu"
+    assert "cần thơ, đà lạt" in norm(store.read_text("khoi"))  # nội dung tự do không bị xoá
+    assert norm(store.read_text("khoi")).count("- location") == 1
+
+    # tách user + ID không an toàn
+    store.write_text("Khoi", "hoa thường khác nhau")
+    assert store.path_for("Khoi") != store.path_for("khoi")
+    assert store.read_text("khoi") != store.read_text("Khoi")
+    for unsafe in ("../../etc/passwd", "..\\..\\x", "C:/Windows", "con"):
+        assert store.path_for(unsafe).resolve().is_relative_to(store.root_dir.resolve())
+
+    # Advanced agent ghi hồ sơ thật lên đĩa, instance mới đọc lại được
+    agent = AdvancedAgent(config, force_offline=True)
+    agent.reply("an", "t1", "Mình tên là Bảo Trâm. Mình sống ở Quy Nhơn.")
+    reloaded = UserProfileStore(config.state_dir / "profiles").facts("an")
+    assert reloaded["name"] == "Bảo Trâm" and reloaded["location"] == "Quy Nhơn"
 
 
 def test_compact_trigger(tmp_path: Path) -> None:
-    """TODO CP5: verify long threads trigger compaction."""
+    """Thread dài phải compact: giữ đúng recent, summary kế thừa fact cũ, counter tách theo thread."""
 
-    raise NotImplementedError
+    config = make_config(tmp_path)
+    manager = CompactMemoryManager(config.compact_threshold_tokens, config.compact_keep_messages)
+    manager.append("long", "user", "Mình tên là Thảo Vy và đang sống ở Vinh.")
+    assert manager.compaction_count("long") == 0  # chưa vượt ngưỡng thì không compact
+    texts = [f"Đoạn log dài số {i}. " + "dữ liệu nhiễu " * 40 for i in range(8)]
+    for text in texts:
+        manager.append("long", "user", text)
+
+    ctx = manager.context("long")
+    assert manager.compaction_count("long") >= 2 and ctx["compactions"] == manager.compaction_count("long")
+    assert ctx["messages"] == [{"role": "user", "content": t} for t in texts[-2:]]
+    summary = norm(ctx["summary"])
+    assert "thảo vy" in summary and "vinh" in summary  # fact từ lần compact đầu vẫn còn
+    replaced = sum(estimate_tokens(t) for t in texts[:-2]) + estimate_tokens("Mình tên là Thảo Vy và đang sống ở Vinh.")
+    assert estimate_tokens(ctx["summary"]) < replaced  # summary thật sự ngắn hơn phần bị thay
+
+    manager.append("other", "user", "thread khác")
+    assert manager.compaction_count("other") == 0
+    assert manager.context("other")["summary"] == ""
+
+    # Advanced agent cũng compact trên thread dài và đếm đúng theo thread
+    agent = AdvancedAgent(config, force_offline=True)
+    for text in texts:
+        agent.reply("u", "agent-long", text)
+    assert agent.compaction_count("agent-long") > 0
+    assert agent.compaction_count("never-used") == 0
 
 
 def test_cross_session_recall(tmp_path: Path) -> None:
-    """TODO CP5: verify advanced remembers across sessions and baseline does not."""
+    """Advanced nhớ qua instance + thread mới, cập nhật correction, bỏ nhiễu; Baseline quên ở thread mới."""
 
-    raise NotImplementedError
+    config = make_config(tmp_path)
+    advanced = AdvancedAgent(config, force_offline=True)
+    baseline = BaselineAgent(config, force_offline=True)
+    turns = [
+        "Chào bạn, mình tên là Hoàng Yến.",
+        "Mình đang sống ở Hải Phòng và làm data engineer.",
+        "Mình đính chính: mình không còn ở Hải Phòng nữa, giờ chuyển sang sống ở Cần Thơ.",
+        "Tuần sau mình đi công tác ở Singapore, chỉ ba ngày thôi.",
+        "Có lúc mình đùa là sẽ làm designer, nhưng nghề thật vẫn là data engineer.",
+        "Mình có còn ở Hải Phòng không?",
+    ]
+    for turn in turns:
+        advanced.reply("yen", "old-thread", turn)
+        baseline.reply("yen", "old-thread", turn)
+
+    # Baseline vẫn nhớ trong thread cũ, nhưng quên ở thread mới
+    assert "hoàng yến" in ask(baseline, "yen", "old-thread", "Mình tên gì?")
+    assert "hoàng yến" not in ask(baseline, "yen", "new-thread", "Mình tên gì?")
+    assert baseline.memory_file_size("yen") == 0
+
+    restarted = AdvancedAgent(config, force_offline=True)
+    answer = ask(restarted, "yen", "brand-new", "Nhắc lại giúp mình tên, nơi ở hiện tại và nghề nghiệp hiện tại.")
+    assert "hoàng yến" in answer and "cần thơ" in answer and "data engineer" in answer
+    for stale in ("hải phòng", "singapore", "designer"):
+        assert stale not in answer
+
+    # user khác không thấy hồ sơ của Yến, kể cả khi dùng trùng thread id
+    other = ask(restarted, "minh", "brand-new", "Mình tên gì và đang ở đâu?")
+    assert "hoàng yến" not in other and "cần thơ" not in other
 
 
 def test_compact_reduces_prompt_load_on_long_thread(tmp_path: Path) -> None:
-    """TODO CP5: compare prompt load of baseline vs advanced on a long thread."""
+    """Trên thread dài, prompt của Advanced (profile + summary + recent) nhỏ hơn hẳn Baseline (toàn lịch sử)."""
 
-    raise NotImplementedError
+    config = make_config(tmp_path)
+    baseline = BaselineAgent(config, force_offline=True)
+    advanced = AdvancedAgent(config, force_offline=True)
+    first = "Mình tên là Quốc Huy, mình sống ở Đà Lạt."
+    baseline.reply("huy", "long", first)
+    advanced.reply("huy", "long", first)
+    per_turn_base, per_turn_adv = [], []
+    for i in range(30):
+        text = f"Ghi chú vận hành số {i}: " + "pipeline chạy lại, log dài, cảnh báo latency. " * 8
+        per_turn_base.append(baseline.reply("huy", "long", text)["prompt_tokens"])
+        per_turn_adv.append(advanced.reply("huy", "long", text)["prompt_tokens"])
+
+    assert advanced.compaction_count("long") > 0 and baseline.compaction_count("long") == 0
+    assert 0 < advanced.prompt_token_usage("long") < baseline.prompt_token_usage("long") / 3
+    # Baseline tăng tuyến tính theo lượt, Advanced gần như phẳng sau khi compact
+    assert per_turn_base[-1] > per_turn_base[0] * 10
+    assert per_turn_adv[-1] < per_turn_adv[5] * 1.5
+    # token hội thoại (user + assistant) không phụ thuộc memory: hai agent gần như bằng nhau
+    assert abs(advanced.token_usage("long") - baseline.token_usage("long")) < 0.1 * baseline.token_usage("long")
+    # dù đã compact, fact ở đầu thread vẫn trả lời được ở thread mới
+    answer = ask(advanced, "huy", "fresh", "Mình tên gì và đang sống ở đâu?")
+    assert "quốc huy" in answer and "đà lạt" in answer
+
+
+# ---------------------------------------------------------------------------
+# Ca bổ sung ngoài dataset
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("Tôi là Minh Khoa, sống tại Quảng Ngãi.", {"name": "Minh Khoa", "location": "Quảng Ngãi"}),
+        ("Gọi mình là Bảo nhé.", {"name": "Bảo"}),
+        ("Mình là MLOps engineer.", {"profession": "MLOps engineer"}),
+        ("Mình nuôi một con mèo tên Mướp.", {"pet": "mèo tên Mướp"}),
+    ],
+)
+def test_extraction_other_phrasings(message: str, expected: dict[str, str]) -> None:
+    facts = extract_profile_updates(message)
+    for key, value in expected.items():
+        assert facts.get(key) == value
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Mình làm việc với một product manager ở Hà Nội.",  # địa điểm của người khác
+        "Chiều nay mình sẽ viết phần reflection cho sinh viên.",  # "sinh viên" không phải nghề của user
+        "Nếu sau này mình nhắc lại Đà Nẵng thì đừng lấy làm nơi ở.",  # giả định
+        "Lúc đầu mình nói ở Huế.",  # thông tin quá khứ
+        "Bạn thử nhớ lại xem đồ uống yêu thích của mình là gì.",  # yêu cầu nhắc lại, không có dấu ?
+    ],
+)
+def test_extraction_rejects_noise(message: str) -> None:
+    facts = extract_profile_updates(message)
+    assert "location" not in facts and "profession" not in facts and "favorite_drink" not in facts
+
+
+def test_bonus_confidence_threshold_filters_hedged_facts(tmp_path: Path) -> None:
+    """B1: câu dè dặt ("đang cân nhắc chuyển sang ...") có confidence 0.4.
+
+    Ngưỡng 0.7 (mặc định) không ghi đè nơi ở thật; ngưỡng 0.0 thì ghi đè — so sánh trước/sau.
+    """
+
+    turns = ["Mình đang sống ở Huế.", "Mình đang cân nhắc chuyển sang Đà Lạt."]
+    answers = {}
+    for threshold in (0.7, 0.0):
+        config = make_config(tmp_path / f"t{threshold}", confidence_threshold=threshold)
+        agent = AdvancedAgent(config, force_offline=True)
+        for turn in turns:
+            agent.reply("u", "learn", turn)
+        answers[threshold] = ask(agent, "u", "fresh", "Hiện tại mình đang ở đâu?")
+    assert "huế" in answers[0.7] and "đà lạt" not in answers[0.7]
+    assert "đà lạt" in answers[0.0]
+
+
+def test_negation_without_new_value_removes_stale_fact(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    agent = AdvancedAgent(config, force_offline=True)
+    agent.reply("u", "learn", "Mình làm backend engineer.")
+    agent.reply("u", "learn", "Mình không còn làm backend engineer nữa.")
+    answer = ask(agent, "u", "fresh", "Mình làm nghề gì?")
+    assert "backend engineer" not in answer and "chưa có thông tin" in answer
