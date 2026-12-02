@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import math
 import re
 import unicodedata
@@ -760,3 +762,162 @@ class CompactMemoryManager:
     def compaction_count(self, thread_id: str) -> int:
         ctx = self.state.get(thread_id)
         return int(ctx["compactions"]) if ctx else 0  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Bonus B2 — Memory decay có kiểm soát
+# ---------------------------------------------------------------------------
+
+PROTECTED_FIELDS = frozenset({"name", "location", "profession"})
+DECAY_META_FILE = "memory_meta.json"
+
+
+@dataclass(frozen=True)
+class MemoryDecayPolicy:
+    """Chính sách quên fact theo đồng hồ logic (số lượt user của từng user), không dùng giờ thật.
+
+    - Mỗi fact (với field danh sách: mỗi mục) có `last_seen` và `count` (số lần được xác nhận).
+    - Tuổi thọ = `ttl_turns × min(count, max_multiplier)`: fact được nhắc nhiều sống lâu hơn (tần suất).
+    - Fact có `clock - last_seen > tuổi thọ` bị xoá khỏi User.md (thời gian).
+    - `reinforce_on_read`: fact được dùng để trả lời một câu hỏi cũng tính là một lần xác nhận.
+    - `protected_fields` không bao giờ decay (danh tính/fact cốt lõi: tên, nơi ở, nghề) — chỉ đổi qua correction.
+    """
+
+    ttl_turns: int
+    max_multiplier: int = 4
+    reinforce_on_read: bool = True
+    protected_fields: frozenset[str] = PROTECTED_FIELDS
+
+    def lifetime(self, count: int) -> int:
+        return self.ttl_turns * max(1, min(int(count), self.max_multiplier))
+
+
+def decay_policy_from_env() -> MemoryDecayPolicy | None:
+    """`MEMORY_DECAY_TTL_TURNS` > 0 bật decay (mặc định tắt); `MEMORY_DECAY_REINFORCE_ON_READ=0` tắt củng cố khi đọc."""
+
+    try:
+        ttl = int(os.getenv("MEMORY_DECAY_TTL_TURNS", "0") or 0)
+    except ValueError:
+        return None
+    if ttl <= 0:
+        return None
+    reinforce = (os.getenv("MEMORY_DECAY_REINFORCE_ON_READ", "1") or "1").strip().lower() not in {"0", "false", "no", "off"}
+    return MemoryDecayPolicy(ttl_turns=ttl, reinforce_on_read=reinforce)
+
+
+def _items_of(key: str, value: str) -> list[str]:
+    if key in LIST_FIELDS:
+        return [x.strip() for x in value.split(",") if x.strip()]
+    return [value.strip()] if value.strip() else []
+
+
+class MemoryDecayTracker:
+    """Lưu metadata decay trong `<user-dir>/memory_meta.json` (cạnh User.md, không đưa vào prompt).
+
+    Cấu trúc: {"clock": int, "facts": {field: {item_casefold: {"value", "last_seen", "count"}}}}
+    """
+
+    def __init__(self, store: UserProfileStore, policy: MemoryDecayPolicy) -> None:
+        self.store = store
+        self.policy = policy
+
+    def meta_path(self, user_id: str) -> Path:
+        return self.store.path_for(user_id).with_name(DECAY_META_FILE)
+
+    def load(self, user_id: str) -> dict:
+        path = self.meta_path(user_id)
+        if not path.exists():
+            return {"clock": 0, "facts": {}}
+        return json.loads(path.read_bytes().decode("utf-8"))
+
+    def save(self, user_id: str, meta: dict) -> None:
+        path = self.meta_path(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(json.dumps(meta, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+    def meta_size(self, user_id: str) -> int:
+        path = self.meta_path(user_id)
+        return path.stat().st_size if path.exists() else 0
+
+    def _reinforce(self, meta: dict, key: str, items: list[str]) -> None:
+        if key in self.policy.protected_fields:
+            return
+        bucket = meta["facts"].setdefault(key, {})
+        if key not in LIST_FIELDS:
+            # field đơn: giá trị khác = fact mới (correction) -> đếm lại từ 1
+            old = next(iter(bucket.values()), None)
+            if not items:
+                return
+            if old is None or _norm(old["value"]) != _norm(items[0]):
+                bucket.clear()
+                bucket[_norm(items[0])] = {"value": items[0], "last_seen": meta["clock"], "count": 1}
+                return
+            old["last_seen"] = meta["clock"]
+            old["count"] += 1
+            return
+        for item in items:
+            entry = bucket.setdefault(_norm(item), {"value": item, "last_seen": meta["clock"], "count": 0})
+            entry["last_seen"] = meta["clock"]
+            entry["count"] += 1
+
+    def observe_turn(self, user_id: str, confirmed: dict[str, str]) -> list[tuple[str, str]]:
+        """Một lượt user: tăng đồng hồ, củng cố fact vừa được xác nhận, rồi quét decay. Trả về các mục bị quên."""
+
+        meta = self.load(user_id)
+        meta["clock"] = int(meta.get("clock", 0)) + 1
+        for key, value in confirmed.items():
+            self._reinforce(meta, key, _items_of(key, value))
+        forgotten = self._sweep(user_id, meta)
+        self.save(user_id, meta)
+        return forgotten
+
+    def observe_read(self, user_id: str, fields: list[str]) -> None:
+        """Củng cố khi đọc: fact được dùng để trả lời câu hỏi tính là một lần xác nhận."""
+
+        if not self.policy.reinforce_on_read:
+            return
+        facts = self.store.facts(user_id)
+        meta = self.load(user_id)
+        touched = False
+        for key in fields:
+            if facts.get(key) and key not in self.policy.protected_fields:
+                for item in _items_of(key, facts[key]):
+                    entry = meta["facts"].setdefault(key, {}).get(_norm(item))
+                    if entry:
+                        entry["last_seen"] = meta["clock"]
+                        entry["count"] += 1
+                        touched = True
+        if touched:
+            self.save(user_id, meta)
+
+    def _sweep(self, user_id: str, meta: dict) -> list[tuple[str, str]]:
+        clock = meta["clock"]
+        forgotten: list[tuple[str, str]] = []
+        for key, value in self.store.facts(user_id).items():
+            if key in self.policy.protected_fields:
+                continue
+            bucket = meta["facts"].setdefault(key, {})
+            kept: list[str] = []
+            for item in _items_of(key, value):
+                # fact có sẵn trong User.md nhưng chưa có metadata (ví dụ ghi tay): bắt đầu tính từ bây giờ
+                entry = bucket.setdefault(_norm(item), {"value": item, "last_seen": clock, "count": 1})
+                if clock - entry["last_seen"] > self.policy.lifetime(entry["count"]):
+                    forgotten.append((key, item))
+                    del bucket[_norm(item)]
+                else:
+                    kept.append(item)
+            if len(kept) == len(_items_of(key, value)):
+                continue
+            if kept:
+                self.store.upsert_fact(user_id, key, ", ".join(kept))
+            else:
+                self.store.remove_fact(user_id, key)
+                meta["facts"].pop(key, None)
+        # Dọn metadata của mục không còn trong User.md (bị correction/retraction/gộp giới hạn).
+        current = self.store.facts(user_id)
+        for key in list(meta["facts"]):
+            alive = {_norm(x) for x in _items_of(key, current.get(key, ""))}
+            meta["facts"][key] = {k: v for k, v in meta["facts"][key].items() if k in alive}
+            if not meta["facts"][key]:
+                del meta["facts"][key]
+        return forgotten

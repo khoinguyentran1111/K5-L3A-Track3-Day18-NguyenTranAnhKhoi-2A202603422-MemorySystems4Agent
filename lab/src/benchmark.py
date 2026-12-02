@@ -13,7 +13,7 @@ from tabulate import tabulate
 from agent_advanced import AdvancedAgent
 from agent_baseline import BaselineAgent
 from config import load_config
-from memory_store import estimate_tokens
+from memory_store import MemoryDecayPolicy, estimate_tokens
 
 COLUMNS = (
     "Agent",
@@ -180,13 +180,56 @@ def _format_details(rows: list[BenchmarkRow]) -> str:
     return "\n".join(lines)
 
 
+DECAY_POLICIES = (None, *(MemoryDecayPolicy(ttl, reinforce_on_read=r) for ttl in (10, 20, 40) for r in (False, True)))
+
+
+def run_decay_ablation(name: str, conversations: list[dict[str, Any]], base_config) -> str:
+    """Bonus B2: cùng giao thức benchmark, chỉ đổi chính sách decay của Advanced (state tạm mới mỗi lần)."""
+
+    table = []
+    for policy in DECAY_POLICIES:
+        with tempfile.TemporaryDirectory(prefix=f"day18-decay-{name.lower()}-") as tmp:
+            suite_config = replace(base_config, state_dir=Path(tmp))
+            agent = AdvancedAgent(suite_config, force_offline=True)
+            agent.set_decay_policy(policy)
+            row = run_agent_benchmark("Advanced", agent, conversations, suite_config)
+            users = list(dict.fromkeys(c["user_id"] for c in conversations))
+            forgotten = [item for u in users for item in agent.forgotten.get(u, [])]
+            missed = sorted({d["conversation"] for d in row.details if d["recall"] < 1})
+            table.append([
+                "off" if policy is None else f"TTL={policy.ttl_turns}",
+                "-" if policy is None else ("yes" if policy.reinforce_on_read else "no"),
+                f"{row.recall_score:.3f}",
+                row.prompt_tokens_processed,
+                row.memory_growth_bytes,
+                sum(agent.decay_meta_size(u) for u in users),
+                len(forgotten),
+                ", ".join(missed) or "-",
+            ])
+    headers = ["Decay", "Reinforce on read", "Cross-session recall", "Prompt tokens processed",
+               "User.md growth (bytes)", "Decay meta (bytes)", "Items forgotten", "Recall < 1 at"]
+    return tabulate(table, headers=headers, tablefmt="github", disable_numparse=True)
+
+
 def main() -> None:
-    """Chạy hai suite Standard + Long-Context Stress và in hai bảng so sánh Baseline/Advanced."""
+    """Chạy hai suite Standard + Long-Context Stress và in hai bảng so sánh Baseline/Advanced.
+
+    `--decay`: in thêm bảng ablation bonus B2 (Advanced với các chính sách memory decay).
+    """
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     root = Path(__file__).resolve().parents[2]
     config = load_config(root)
+    if "--decay" in sys.argv[1:]:
+        print("Bonus B2 — memory decay ablation (Advanced, offline; clock = số message user của từng user;")
+        print("lifetime = TTL × min(số lần xác nhận, 4); name/location/profession được bảo vệ, không decay)")
+        for name, path in (("Standard", root / "lab/raw-data/conversations.json"),
+                           ("Stress", root / "lab/raw-data/advanced_long_context.json")):
+            conversations = load_conversations(path)
+            print(f"\n## {name} — {path.name} ({_suite_stats(conversations)})\n")
+            print(run_decay_ablation(name, conversations, config))
+        return
     suites = (
         ("Standard", root / "lab/raw-data/conversations.json"),
         ("Stress", root / "lab/raw-data/advanced_long_context.json"),

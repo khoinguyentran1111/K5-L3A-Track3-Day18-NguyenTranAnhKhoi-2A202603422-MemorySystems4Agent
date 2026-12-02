@@ -11,6 +11,7 @@ from agent_baseline import BaselineAgent
 from config import load_config
 from memory_store import (
     CompactMemoryManager,
+    MemoryDecayPolicy,
     UserProfileStore,
     estimate_tokens,
     extract_profile_updates,
@@ -235,3 +236,85 @@ def test_negation_without_new_value_removes_stale_fact(tmp_path: Path) -> None:
     agent.reply("u", "learn", "Mình không còn làm backend engineer nữa.")
     answer = ask(agent, "u", "fresh", "Mình làm nghề gì?")
     assert "backend engineer" not in answer and "chưa có thông tin" in answer
+
+
+# ---------------------------------------------------------------------------
+# Bonus B2 — memory decay có kiểm soát (đồng hồ logic = số message user, xác định)
+# ---------------------------------------------------------------------------
+
+NEUTRAL = "Hôm nay mình đọc thêm vài tài liệu."  # không chứa fact nào -> chỉ làm đồng hồ chạy
+
+
+def _decay_agent(tmp_path: Path, policy: MemoryDecayPolicy | None) -> AdvancedAgent:
+    agent = AdvancedAgent(make_config(tmp_path), force_offline=True)
+    agent.set_decay_policy(policy)
+    return agent
+
+
+def test_bonus_decay_time_forgets_soft_fact_keeps_protected(tmp_path: Path) -> None:
+    """Trước/sau: không decay thì nhớ hết; TTL=3 thì quên đồ uống/thú cưng nhưng KHÔNG quên tên/nơi ở/nghề."""
+
+    learn = ["Mình tên là Thu Hà, mình sống ở Hội An và làm data engineer.",
+             "Đồ uống yêu thích là trà gừng.", "Mình nuôi một con mèo tên Mun."]
+    question = "Nhắc lại giúp mình tên, nơi ở, nghề, đồ uống yêu thích và mình nuôi con gì."
+    answers = {}
+    for label, policy in (("off", None), ("ttl3", MemoryDecayPolicy(3, reinforce_on_read=False))):
+        agent = _decay_agent(tmp_path / label, policy)
+        for turn in learn + [NEUTRAL] * 5:
+            agent.reply("ha", "learn", turn)
+        answers[label] = ask(agent, "ha", "fresh", question)
+        if policy:
+            assert {k for k, _ in agent.forgotten["ha"]} == {"favorite_drink", "pet"}
+            assert "trà gừng" not in norm(agent.profile_store.read_text("ha"))
+    assert "trà gừng" in answers["off"] and "mèo" in answers["off"]
+    assert "trà gừng" not in answers["ttl3"] and "mèo" not in answers["ttl3"]
+    for core in ("thu hà", "hội an", "data engineer"):  # fact được bảo vệ vẫn còn
+        assert core in answers["off"] and core in answers["ttl3"]
+
+
+def test_bonus_decay_frequency_extends_lifetime_per_item(tmp_path: Path) -> None:
+    """Tần suất: mục được nhắc 3 lần sống 3×TTL; mục chỉ nhắc 1 lần bị quên, các mục khác trong cùng field giữ lại."""
+
+    agent = _decay_agent(tmp_path, MemoryDecayPolicy(3, reinforce_on_read=False))
+    agent.reply("u", "t", "Mình muốn bạn trả lời ngắn gọn, rõ ý.")
+    agent.reply("u", "t", "Hãy trả lời ngắn gọn nhé.")
+    agent.reply("u", "t", "Mình vẫn muốn câu trả lời ngắn gọn.")
+    for _ in range(4):
+        agent.reply("u", "t", NEUTRAL)
+    style = agent.profile_store.facts("u")["response_style"]
+    assert style == "ngắn gọn"  # "rõ ý" (count=1, sống 3 lượt) đã bị quên, "ngắn gọn" (count=3, sống 9 lượt) còn
+    assert ("response_style", "rõ ý") in agent.forgotten["u"]
+    for _ in range(6):
+        agent.reply("u", "t", NEUTRAL)
+    assert "response_style" not in agent.profile_store.facts("u")  # cuối cùng cũng hết hạn
+
+
+def test_bonus_decay_reinforce_on_read_and_restart(tmp_path: Path) -> None:
+    """Fact được hỏi tới định kỳ không bị quên; đồng hồ + metadata nằm trên đĩa nên sống qua instance mới."""
+
+    results = {}
+    for reinforce in (False, True):
+        policy = MemoryDecayPolicy(3, reinforce_on_read=reinforce)
+        agent = _decay_agent(tmp_path / str(reinforce), policy)
+        agent.reply("u", "learn", "Mình nuôi một con mèo tên Mun.")
+        for step in range(3):
+            agent.reply("u", "learn", NEUTRAL)
+            agent.reply("u", "learn", NEUTRAL)
+            # tạo instance mới giữa chừng: decay phải dùng metadata đã lưu, không reset đồng hồ
+            agent = _decay_agent(tmp_path / str(reinforce), policy)
+            results[(reinforce, step)] = "mèo" in ask(agent, "u", f"q{step}", "Mình nuôi con gì?")
+        assert agent._decay.load("u")["clock"] == 10
+    assert results[(False, 0)] and not results[(False, 2)]  # không củng cố: quên sau TTL
+    assert all(results[(True, s)] for s in range(3))  # củng cố khi đọc: vẫn nhớ
+
+
+def test_bonus_decay_is_deterministic_and_off_by_default(tmp_path: Path) -> None:
+    agent = AdvancedAgent(make_config(tmp_path / "default"), force_offline=True)
+    assert agent.decay_policy is None and agent.decay_meta_size("u") == 0
+    runs = []
+    for i in range(2):
+        a = _decay_agent(tmp_path / f"run{i}", MemoryDecayPolicy(2))
+        for turn in ["Đồ uống yêu thích là trà gừng.", NEUTRAL, NEUTRAL, NEUTRAL, "Mình thích uống gì?"]:
+            last = a.reply("u", "t", turn)["response"]
+        runs.append((last, a.profile_store.read_text("u"), a._decay.load("u")))
+    assert runs[0] == runs[1]

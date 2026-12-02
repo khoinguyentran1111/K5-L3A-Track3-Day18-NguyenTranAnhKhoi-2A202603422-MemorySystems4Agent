@@ -7,14 +7,18 @@ from agent_baseline import SYSTEM_PROMPT
 from config import LabConfig, load_config
 from memory_store import (
     CompactMemoryManager,
+    MemoryDecayPolicy,
+    MemoryDecayTracker,
     UserProfileStore,
     acknowledge,
     analyze_profile_message,
     compose_answer,
+    decay_policy_from_env,
     estimate_tokens,
     extract_profile_updates,
     is_question,
     merge_fact,
+    requested_fields,
 )
 from model_provider import build_chat_model
 from vi_text import split_sentences
@@ -48,6 +52,11 @@ class AdvancedAgent:
         self.thread_prompt_tokens: dict[str, int] = {}
         self._thread_owner: dict[str, str] = {}
         self._thread_keys: dict[str, list[str]] = {}
+        # Bonus B2: decay mặc định TẮT (benchmark bắt buộc không đổi); bật qua env hoặc set_decay_policy().
+        self.decay_policy: MemoryDecayPolicy | None = None
+        self._decay: MemoryDecayTracker | None = None
+        self.forgotten: dict[str, list[tuple[str, str]]] = {}
+        self.set_decay_policy(decay_policy_from_env())
 
         # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
         # if not force_offline and self.config.live_mode:
@@ -71,6 +80,13 @@ class AdvancedAgent:
             keys.append(key)
         return key
 
+    def set_decay_policy(self, policy: MemoryDecayPolicy | None) -> None:
+        self.decay_policy = policy
+        self._decay = MemoryDecayTracker(self.profile_store, policy) if policy else None
+
+    def decay_meta_size(self, user_id: str) -> int:
+        return self._decay.meta_size(user_id) if self._decay else 0
+
     # ------------------------------------------------------------------ counters
 
     def token_usage(self, thread_id: str) -> int:
@@ -93,7 +109,8 @@ class AdvancedAgent:
         analysis = analyze_profile_message(message)
         current = self.profile_store.facts(user_id)
         changed: dict[str, str] = {}
-        for key, value in analysis.updates(self.config.confidence_threshold).items():
+        confirmed = analysis.updates(self.config.confidence_threshold)
+        for key, value in confirmed.items():
             merged = merge_fact(key, current.get(key), value)
             if self.profile_store.upsert_fact(user_id, key, merged):
                 changed[key] = merged
@@ -101,6 +118,13 @@ class AdvancedAgent:
         for key, value in analysis.retractions.items():
             if current.get(key) and current[key].casefold() == value.casefold():
                 self.profile_store.remove_fact(user_id, key)
+        if self._decay:
+            # mỗi message user = 1 tick đồng hồ logic; fact vừa được nhắc lại được củng cố, rồi quét decay
+            forgotten = self._decay.observe_turn(user_id, confirmed)
+            if forgotten:
+                self.forgotten.setdefault(user_id, []).extend(forgotten)
+                for key, _ in forgotten:
+                    changed.pop(key, None)
         return changed
 
     def _reply_offline(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
@@ -140,7 +164,10 @@ class AdvancedAgent:
     def _offline_response(self, user_id: str, thread_id: str, message: str) -> str:
         """Trả lời câu hỏi recall chỉ từ hồ sơ bền vững (giá trị hiện tại, không liệt kê giá trị cũ)."""
 
-        return compose_answer(message, self.profile_store.facts(user_id))
+        answer = compose_answer(message, self.profile_store.facts(user_id))
+        if self._decay:
+            self._decay.observe_read(user_id, requested_fields(message))
+        return answer
 
     def _maybe_build_langchain_agent(self):
         """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
