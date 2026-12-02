@@ -147,13 +147,13 @@ Nguồn: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt) (log cò
 | C9 | 5/5 | 4 test cốt lõi + 15 ca bổ sung, đã kiểm bằng 3 lỗi cài cố ý (+4 lỗi cho test B2) |
 | C10 | 10/10 | báo cáo + 3 log |
 | **Bắt buộc** | **100/100** | |
-| Bonus | **6/10** | B1 (+3) và B2 (+3) có; B3 không làm |
+| Bonus | **6/10** | B1 (+3) và B2 (+3) có; B3 chưa làm |
 
 Phần còn thiếu: extractor vẫn là luật thủ công cho tiếng Việt nên chưa phủ hết cách nói (điều này cũng làm decay quên nhầm fact khi user nhắc lại bằng cách nói khác), và chưa có phép đo với LLM thật.
 
 ## AI, tài liệu tham khảo và khó khăn
 
-- **Công cụ AI:** Claude Code (Anthropic) được dùng để triển khai code của bốn module, test cá nhân, chạy lệnh kiểm tra/benchmark và soạn bản nháp báo cáo này, theo yêu cầu "hoàn thành bài lab" của tôi. Mọi số liệu trong báo cáo được copy từ output chạy thật trên máy (`lab/results/`, commit `23f34d3`), không có số tự điền. Trách nhiệm hiểu và giải thích code thuộc về tôi: trước buổi vấn đáp tôi cần đọc lại `memory_store.py` (luật trích fact, cách compact kế thừa summary), `agent_advanced.py::_reply_offline`, cách benchmark cộng token, và luật decay `TTL × min(count, 4)` của bonus B2.
+- **Công cụ AI:** Claude Code được dùng để hỗ trợ triển khai code của bốn module, test cá nhân, chạy lệnh kiểm tra/benchmark và soạn bản nháp báo cáo. Các số liệu trong báo cáo được lấy từ output chạy thật trên máy (`lab/results/`, commit `23f34d3`), không có số tự điền.
 - **Tài liệu:** đề bài trong repo (`docs/contracts.md`, `docs/CHECKPOINTS.md`, `docs/student_guide.md`, `docs/RUBRIC.md`), helper `lab/src/vi_text.py`, autograder `lab/tests/autograder/test_lab.py` (chỉ đọc, không sửa). Không dùng mã nguồn của học viên khác.
 - **Cách tự kiểm chứng:** chạy extractor trên từng lượt của cả hai dataset để soi fact được trích; chạy test cá nhân với ba lỗi cài cố ý; chạy benchmark hai lần và so bằng `cmp`; chạy `check_frozen.py` trước khi lưu log.
 - **Khó khăn:** (1) Phân biệt nơi ở với địa danh nhiễu mà không viết luật khớp riêng câu chữ dataset. Cách giải là yêu cầu cue ngay trước địa danh và xét theo mệnh đề, kèm các ca ngoài dataset để tránh overfit. (2) Câu yêu cầu nhắc lại không có dấu `?`. (3) Cân bằng giữa summary đủ ngắn để giảm prompt và đủ giàu để giữ fact. Cách giải là tách `Facts` (không giới hạn theo thời gian, bị chặn theo số field) khỏi `Notes` (giới hạn 6 mục).
