@@ -5,7 +5,7 @@
 - Họ và tên: Nguyễn Trần Anh Khôi
 - MSSV: 2A202603422
 - Repo: <https://github.com/khoinguyentran1111/K5-L3A-Track3-Day18-NguyenTranAnhKhoi-2A202603422-MemorySystems4Agent>
-- Commit code đã chạy để sinh log: `05a7175` (các log trong `lab/results/` được sinh từ đúng commit này)
+- Commit code đã chạy để sinh log: `23f34d3` (các log trong `lab/results/` được sinh từ đúng commit này)
 - Môi trường: Windows 11 Pro (10.0.26300), Python 3.14.7, venv chỉ cài bộ offline `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv 1.0.1, tabulate 0.9.0). Không dùng API key, không gọi mạng.
 
 ```powershell
@@ -14,9 +14,10 @@ python -m venv .venv
 python -m pip install -r lab/config/requirements.txt
 python lab/tools/check_frozen.py                      # FROZEN OK: 39/39
 python lab/tools/test_lab.py lab/tests/autograder -q  # 27 passed
-python lab/tools/test_lab.py lab/tests/student -q     # 15 passed
+python lab/tools/test_lab.py lab/tests/student -q     # 19 passed
 python lab/src/benchmark.py                           # 2 bảng + recall từng câu
-python lab/tools/test_lab.py -q                       # 62 passed (27 + 15 + 20 hạ tầng)
+python lab/src/benchmark.py --decay                   # bonus B2: bảng ablation memory decay
+python lab/tools/test_lab.py -q                       # 66 passed (27 + 19 + 20 hạ tầng)
 ```
 
 ## Thiết kế CP1–CP3
@@ -83,7 +84,7 @@ Nguồn: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt) (log cò
 
 **Compact ở thread dài (Stress: 9,383 so với 22,741, giảm 58.7%).** Prompt mỗi lượt của Baseline tăng tuyến tính: 207 → 398 → … → 2,523 token ở lượt 16. Advanced bắt đầu compact từ lượt 4 rồi dao động quanh 470–700 token/lượt (10 compaction), gồm summary có giới hạn (~120 token), profile (~76 token) và 4 message recent. Tổng prompt khi lịch sử được gửi lại toàn bộ tăng theo O(n²) số lượt, còn sau compact thì xấp xỉ O(n). Hội thoại càng dài thì lợi thế càng lớn. "Agent tokens only" của hai agent gần như bằng nhau (2,653 so với 2,676; Standard 2,638 so với 2,608) vì cột này chỉ đo user + assistant một lần, không phụ thuộc kiến trúc memory. Chênh lệch nhỏ đến từ độ dài câu xác nhận ("Đã ghi nhận: …").
 
-**Memory growth.** `User.md` tăng 673 byte (Standard, 9 field) và 418 byte (Stress, 5 field). Hồ sơ tăng theo số *field* chứ không theo số lượt, vì correction ghi đè tại chỗ và danh sách bị chặn 8 mục. Tuy vậy `response_style` gộp dần lên 7 đặc trưng ở Standard. Đây là ví dụ file memory phình ra: không có cơ chế decay thì một preference cũ (ví dụ "rõ ý") sẽ không bao giờ mất đi.
+**Memory growth.** `User.md` tăng 673 byte (Standard, 9 field) và 418 byte (Stress, 5 field). Hồ sơ tăng theo số *field* chứ không theo số lượt, vì correction ghi đè tại chỗ và danh sách bị chặn 8 mục. Tuy vậy `response_style` gộp dần lên 7 đặc trưng ở Standard. Đây là ví dụ file memory phình ra: khi decay tắt (mặc định), một preference cũ (ví dụ "rõ ý") sẽ không bao giờ mất đi. Bonus B2 bên dưới đo đánh đổi khi bật decay.
 
 **Rủi ro và giới hạn còn lại:**
 
@@ -92,7 +93,7 @@ Nguồn: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt) (log cò
 - *So khớp chuỗi*: recall 1.0 chỉ nghĩa là các chuỗi kỳ vọng có mặt. Ví dụ câu trả lời "Thú cưng: corgi tên Bơ" khớp "corgi", nhưng nếu agent liệt kê cả "Huế, Đà Nẵng" thì vẫn đạt 1.0 dù sai nghĩa. Vì vậy test correction của tôi luôn assert thêm rằng giá trị cũ **không** xuất hiện.
 - *Offline*: response dạng bullet từ fact, không phải LLM thật. Token là ước lượng ký tự/4, không phải hoá đơn API.
 
-**Test cá nhân** ([`lab/tests/student/test_agents.py`](../../lab/tests/student/test_agents.py), log [`pytest-student.txt`](../../lab/results/pytest-student.txt): 15 passed). Dữ liệu trong test đều nằm ngoài dataset: tên, user ID, địa danh và nghề khác.
+**Test cá nhân** ([`lab/tests/student/test_agents.py`](../../lab/tests/student/test_agents.py), log [`pytest-student.txt`](../../lab/results/pytest-student.txt): 19 passed). Dữ liệu trong test đều nằm ngoài dataset: tên, user ID, địa danh và nghề khác.
 
 1. `test_user_markdown_read_write_edit`: kiểm tra đọc file chưa có, ghi, edit chỉ thay lần đầu, edit không thấy trả False, `file_size` theo byte UTF-8, `upsert_fact` thay đúng dòng và giữ nội dung tự do, `Khoi` và `khoi` không dùng chung file, 4 ID độc hại không thoát root, và Advanced ghi hồ sơ thật lên đĩa.
 2. `test_compact_trigger`: chưa vượt ngưỡng thì không compact. Thread dài compact ≥ 2 lần, giữ chính xác 2 message recent, summary vẫn chứa tên và nơi ở từ message đầu, summary ngắn hơn phần lịch sử nó thay thế, và counter tách theo thread.
@@ -111,7 +112,24 @@ Nguồn: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt) (log cò
 ## Bonus và tự đánh giá
 
 - **B1 — Confidence threshold (có làm).** Mỗi fact ứng viên có độ tin cậy: cue mạnh 0.95, cue thường 0.8, mục trong danh sách "thích…" 0.75, và câu dè dặt/tương lai ("đang cân nhắc", "có lẽ", "sẽ", "dự định") 0.4. Advanced chỉ ghi fact có độ tin cậy ≥ `config.confidence_threshold`. Đối chứng trong `test_bonus_confidence_threshold_filters_hedged_facts`: với "Mình đang sống ở Huế." rồi "Mình đang cân nhắc chuyển sang Đà Lạt.", ngưỡng 0.7 trả lời Huế (đúng), ngưỡng 0.0 bị ghi đè thành Đà Lạt. Lợi ích là kế hoạch chưa chắc không ghi đè fact thật. Rủi ro là một correction thật nhưng nói dè dặt sẽ bị bỏ qua, và mức confidence là số gán tay, chưa được hiệu chỉnh.
-- **B2 — Memory decay:** không thực hiện.
+- **B2 — Memory decay có kiểm soát (có làm).** Code nằm ở `MemoryDecayPolicy` và `MemoryDecayTracker` trong `memory_store.py`, và được nối vào `AdvancedAgent._update_profile` / `_offline_response`. Log ở [`lab/results/bonus-b2-decay.txt`](../../lab/results/bonus-b2-decay.txt), tạo bằng `python lab/src/benchmark.py --decay`.
+  - *Đồng hồ logic*: số message user của từng user (không dùng giờ thật), nên decay xác định và lặp lại được. Đồng hồ và metadata (`last_seen`, `count` cho từng fact; với field danh sách thì cho từng mục) nằm trong `memory_meta.json` cạnh `User.md`, nên sống qua instance mới và **không** bị đưa vào prompt.
+  - *Thời gian + tần suất*: một mục bị xoá khỏi `User.md` khi `clock − last_seen > TTL × min(count, 4)`. Fact được nhắc lại nhiều lần sống lâu hơn (tối đa 4×TTL). Tuỳ chọn `reinforce_on_read` tính một lần fact được dùng để trả lời câu hỏi là một lần xác nhận.
+  - *Có kiểm soát*: decay **mặc định tắt** (bật bằng `MEMORY_DECAY_TTL_TURNS=<n>` hoặc `agent.set_decay_policy(...)`), nên hai bảng bắt buộc không đổi; tôi đã kiểm `benchmark.txt` giống từng byte trước và sau khi thêm. Tên, nơi ở và nghề được bảo vệ, không bao giờ decay, chỉ đổi khi có correction. Field danh sách decay theo từng mục, nên một preference cũ ("rõ ý") mất đi mà không kéo theo "ngắn gọn".
+  - *Đối chứng (ablation, cùng giao thức benchmark, state tạm mới mỗi lần, chạy 2 lần giống nhau):*
+
+    | Standard: Decay | Reinforce on read | Recall | Prompt tokens | User.md growth | Decay meta | Mục bị quên |
+    |---|---|---|---|---|---|---|
+    | off | - | 1.000 | 27649 | 673 | 0 | 0 |
+    | TTL=10 | no | 0.821 | 21135 | 171 | 24 | 24 |
+    | TTL=20 | yes | 0.893 | 24962 | 455 | 714 | 12 |
+    | TTL=40 | no | 0.821 | 25048 | 367 | 486 | 15 |
+    | TTL=40 | yes | 1.000 | 26687 | 587 | 1078 | 5 |
+
+    Ở Stress, recall giữ 1.000 với mọi chính sách vì các fact được hỏi đều được bảo vệ hoặc được nhắc lại liên tục. Với TTL=10, `User.md` giảm từ 418 xuống 304 byte.
+  - *Tác động lên recall*: decay giảm prompt và kích thước hồ sơ, tối đa −23.6% prompt và −75% `User.md` ở TTL=10. Đổi lại, recall Standard rơi từ 1.000 xuống 0.821. Các câu hỏng (conv-08, conv-10) hỏi món ăn, thú cưng, đồ uống, đều là **fact vẫn còn đúng**. Ví dụ "corgi tên Bơ" chỉ được khai báo một lần ở conv-04; về sau user nhắc "Con Bơ hôm nay lại ngủ cạnh bàn" nhưng extractor không nhận câu đó là xác nhận lại, nên fact hết hạn. Đây đúng là nguy cơ "quên fact còn đúng": decay phạt những fact ổn định mà user không cần nhắc lại. Cấu hình TTL=40 + củng cố khi đọc giữ recall 1.000 nhưng chỉ dọn được 5 mục ("nhấn trade-off", 2 sở thích, và tạm thời "Python, AI ứng dụng" trước khi được học lại ở conv-09). Nghĩa là muốn an toàn thì lợi ích về token gần như mất hết (−3.5% prompt).
+  - *Chi phí ẩn*: metadata decay (tới 1,078 byte) có thể lớn hơn số byte `User.md` tiết kiệm được. Nó không tốn token prompt nhưng là chi phí lưu trữ thật. Kết luận của tôi: chỉ nên bật decay cho field "mềm", với TTL dài và củng cố khi đọc. Không nên decay fact danh tính, và không nên coi decay là cách chính để giảm token; compact mới là cách đó.
+  - *Test xác định* (`test_bonus_decay_*`, 4 test): (1) so trước/sau: tắt decay thì nhớ hết; TTL=3 thì quên đồ uống/thú cưng nhưng giữ tên/nơi ở/nghề; (2) tần suất: "ngắn gọn" nhắc 3 lần sống 9 lượt, "rõ ý" nhắc 1 lần bị quên sau 3 lượt, các mục khác trong cùng field vẫn giữ; (3) củng cố khi đọc giữ được fact được hỏi định kỳ, có tạo instance mới giữa chừng và kiểm `clock == 10`; (4) decay mặc định tắt và hai lần chạy cho kết quả giống nhau. Tôi cài 4 lỗi cố ý (không bao giờ hết hạn, bỏ bảo vệ field cốt lõi, bỏ củng cố khi đọc, không tăng `count`) và test đều fail.
 - **B3 — Live mode:** không thực hiện. Code chỉ có đường offline, `_maybe_build_langchain_agent` giữ nguyên TODO.
 
 **Tự chấm (để TA đối chiếu, không phải điểm chính thức):**
@@ -126,16 +144,16 @@ Nguồn: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt) (log cò
 | C6 | 10/10 | correction, nhiễu, tách user (kể cả trùng thread id) |
 | C7 | 10/10 | recall 0/0.5/1, công thức quality ghi ở trên |
 | C8 | 10/10 | test spy pass, 2 lần chạy giống từng byte |
-| C9 | 5/5 | 4 test cốt lõi + 11 ca bổ sung, đã kiểm bằng 3 lỗi cài cố ý |
+| C9 | 5/5 | 4 test cốt lõi + 15 ca bổ sung, đã kiểm bằng 3 lỗi cài cố ý (+4 lỗi cho test B2) |
 | C10 | 10/10 | báo cáo + 3 log |
 | **Bắt buộc** | **100/100** | |
-| Bonus | **3/10** | B1 có; B2, B3 không làm |
+| Bonus | **6/10** | B1 (+3) và B2 (+3) có; B3 không làm |
 
-Phần còn thiếu: extractor vẫn là luật thủ công cho tiếng Việt nên chưa phủ hết cách nói, chưa có decay, và chưa có phép đo với LLM thật.
+Phần còn thiếu: extractor vẫn là luật thủ công cho tiếng Việt nên chưa phủ hết cách nói (điều này cũng làm decay quên nhầm fact khi user nhắc lại bằng cách nói khác), và chưa có phép đo với LLM thật.
 
 ## AI, tài liệu tham khảo và khó khăn
 
-- **Công cụ AI:** Claude Code (Anthropic) được dùng để triển khai code của bốn module, test cá nhân, chạy lệnh kiểm tra/benchmark và soạn bản nháp báo cáo này, theo yêu cầu "hoàn thành bài lab" của tôi. Mọi số liệu trong báo cáo được copy từ output chạy thật trên máy (`lab/results/`, commit `05a7175`), không có số tự điền. Trách nhiệm hiểu và giải thích code thuộc về tôi: trước buổi vấn đáp tôi cần đọc lại `memory_store.py` (luật trích fact, cách compact kế thừa summary), `agent_advanced.py::_reply_offline` và cách benchmark cộng token.
+- **Công cụ AI:** Claude Code (Anthropic) được dùng để triển khai code của bốn module, test cá nhân, chạy lệnh kiểm tra/benchmark và soạn bản nháp báo cáo này, theo yêu cầu "hoàn thành bài lab" của tôi. Mọi số liệu trong báo cáo được copy từ output chạy thật trên máy (`lab/results/`, commit `23f34d3`), không có số tự điền. Trách nhiệm hiểu và giải thích code thuộc về tôi: trước buổi vấn đáp tôi cần đọc lại `memory_store.py` (luật trích fact, cách compact kế thừa summary), `agent_advanced.py::_reply_offline`, cách benchmark cộng token, và luật decay `TTL × min(count, 4)` của bonus B2.
 - **Tài liệu:** đề bài trong repo (`docs/contracts.md`, `docs/CHECKPOINTS.md`, `docs/student_guide.md`, `docs/RUBRIC.md`), helper `lab/src/vi_text.py`, autograder `lab/tests/autograder/test_lab.py` (chỉ đọc, không sửa). Không dùng mã nguồn của học viên khác.
 - **Cách tự kiểm chứng:** chạy extractor trên từng lượt của cả hai dataset để soi fact được trích; chạy test cá nhân với ba lỗi cài cố ý; chạy benchmark hai lần và so bằng `cmp`; chạy `check_frozen.py` trước khi lưu log.
 - **Khó khăn:** (1) Phân biệt nơi ở với địa danh nhiễu mà không viết luật khớp riêng câu chữ dataset. Cách giải là yêu cầu cue ngay trước địa danh và xét theo mệnh đề, kèm các ca ngoài dataset để tránh overfit. (2) Câu yêu cầu nhắc lại không có dấu `?`. (3) Cân bằng giữa summary đủ ngắn để giảm prompt và đủ giàu để giữ fact. Cách giải là tách `Facts` (không giới hạn theo thời gian, bị chặn theo số field) khỏi `Notes` (giới hạn 6 mục).
